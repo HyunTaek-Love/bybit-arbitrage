@@ -1,0 +1,25 @@
+# Environment variables
+.env
+.env.*
+
+# Executables
+*.exe
+*.dll
+*.so
+
+# Logs
+*.log
+logs/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE
+.vscode/
+.idea/
+
+# Build
+/bin/
+/dist/
