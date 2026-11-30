@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -15,10 +17,14 @@ const (
 
 	spotTestnetWebSocketURL   = "wss://stream-testnet.bybit.com/v5/public/spot"
 	linearTestnetWebSocketURL = "wss://stream-testnet.bybit.com/v5/public/linear"
+
+	websocketPingInterval = 20 * time.Second
+	websocketReadInterval = 1 * time.Second
 )
 
 type Stream struct {
-	conn *websocket.Conn
+	conn    *websocket.Conn
+	writeMu sync.Mutex
 }
 
 type subscribeRequest struct {
@@ -98,7 +104,11 @@ func (c *Client) ConnectOrderbookStream(
 		Args: []string{"orderbook.1." + symbol},
 	}
 
-	if err := conn.WriteJSON(request); err != nil {
+	stream.writeMu.Lock()
+	err = conn.WriteJSON(request)
+	stream.writeMu.Unlock()
+
+	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("subscribe orderbook: %w", err)
 	}
@@ -106,38 +116,65 @@ func (c *Client) ConnectOrderbookStream(
 	return stream, nil
 }
 
-func (s *Stream) ReadOrderbook(ctx context.Context) (*OrderbookMessage, error) {
-	for {
-		deadline := time.Now().Add(15 * time.Second)
+func (s *Stream) RunOrderbook(
+	ctx context.Context,
+	handler func(*OrderbookMessage) error,
+) error {
+	stopPing := make(chan struct{})
+	pingErrors := make(chan error, 1)
 
-		if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
-			deadline = contextDeadline
+	defer close(stopPing)
+
+	go s.runPing(stopPing, pingErrors)
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 
-		if err := s.conn.SetReadDeadline(deadline); err != nil {
-			return nil, fmt.Errorf("set read deadline: %w", err)
+		select {
+		case err := <-pingErrors:
+			return fmt.Errorf("websocket ping failed: %w", err)
+		default:
+		}
+
+		if err := s.conn.SetReadDeadline(
+			time.Now().Add(websocketReadInterval),
+		); err != nil {
+			return fmt.Errorf("set read deadline: %w", err)
 		}
 
 		_, message, err := s.conn.ReadMessage()
 		if err != nil {
-			return nil, fmt.Errorf("read websocket message: %w", err)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			if networkErr, ok := err.(net.Error); ok && networkErr.Timeout() {
+				continue
+			}
+
+			return fmt.Errorf("read websocket message: %w", err)
 		}
 
 		var response struct {
 			Topic   string `json:"topic"`
-			Type    string `json:"type"`
 			Op      string `json:"op"`
 			Success bool   `json:"success"`
 			RetMsg  string `json:"ret_msg"`
 		}
 
 		if err := json.Unmarshal(message, &response); err != nil {
-			return nil, fmt.Errorf("decode websocket message: %w", err)
+			return fmt.Errorf("decode websocket response: %w", err)
 		}
 
+		// 구독 확인 및 Ping 응답 등 제어 메시지 처리
 		if response.Op != "" {
 			if response.Op == "subscribe" && !response.Success {
-				return nil, fmt.Errorf("subscription failed: %s", response.RetMsg)
+				return fmt.Errorf(
+					"subscription failed: %s",
+					response.RetMsg,
+				)
 			}
 			continue
 		}
@@ -149,21 +186,83 @@ func (s *Stream) ReadOrderbook(ctx context.Context) (*OrderbookMessage, error) {
 		var orderbook OrderbookMessage
 
 		if err := json.Unmarshal(message, &orderbook); err != nil {
-			return nil, fmt.Errorf("decode orderbook: %w", err)
+			return fmt.Errorf("decode orderbook: %w", err)
 		}
 
-		if orderbook.Type != "snapshot" {
-			continue
+		if err := validateOrderbookSnapshot(&orderbook); err != nil {
+			return err
 		}
 
-		if len(orderbook.Data.Bids) == 0 || len(orderbook.Data.Asks) == 0 {
-			return nil, fmt.Errorf("empty orderbook: %s", orderbook.Data.Symbol)
+		if handler != nil {
+			if err := handler(&orderbook); err != nil {
+				return fmt.Errorf("orderbook handler: %w", err)
+			}
 		}
+	}
+}
 
-		return &orderbook, nil
+func (s *Stream) runPing(
+	stop <-chan struct{},
+	pingErrors chan<- error,
+) {
+	ticker := time.NewTicker(websocketPingInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stop:
+			return
+
+		case <-ticker.C:
+			s.writeMu.Lock()
+
+			_ = s.conn.SetWriteDeadline(
+				time.Now().Add(5 * time.Second),
+			)
+
+			err := s.conn.WriteJSON(map[string]string{
+				"op": "ping",
+			})
+
+			s.writeMu.Unlock()
+
+			if err != nil {
+				select {
+				case pingErrors <- err:
+				default:
+				}
+				return
+			}
+		}
 	}
 }
 
 func (s *Stream) Close() error {
 	return s.conn.Close()
+}
+
+func validateOrderbookSnapshot(orderbook *OrderbookMessage) error {
+	if orderbook == nil {
+		return fmt.Errorf("orderbook is nil")
+	}
+
+	if orderbook.Type != "snapshot" {
+		return fmt.Errorf(
+			"unexpected orderbook message type: %s",
+			orderbook.Type,
+		)
+	}
+
+	if orderbook.Data.Symbol == "" {
+		return fmt.Errorf("empty orderbook symbol")
+	}
+
+	if len(orderbook.Data.Bids) == 0 || len(orderbook.Data.Asks) == 0 {
+		return fmt.Errorf(
+			"empty orderbook: %s",
+			orderbook.Data.Symbol,
+		)
+	}
+
+	return nil
 }

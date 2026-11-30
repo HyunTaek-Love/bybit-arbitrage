@@ -4,9 +4,9 @@ import "testing"
 
 func TestWebsocketEndpoint(t *testing.T) {
 	tests := []struct {
-		category   Category
+		category    Category
 		environment string
-		expected   string
+		expected    string
 	}{
 		{CategorySpot, "mainnet", spotMainnetWebSocketURL},
 		{CategoryLinear, "mainnet", linearMainnetWebSocketURL},
@@ -39,5 +39,43 @@ func TestWebsocketEndpointInvalidEnvironment(t *testing.T) {
 
 	if err == nil {
 		t.Fatal("expected error for invalid environment")
+	}
+}
+
+func TestValidateOrderbookSnapshot(t *testing.T) {
+	book := &OrderbookMessage{
+		Type: "snapshot",
+		Data: OrderbookData{
+			Symbol: "BTCUSDT",
+			Bids: []PriceLevel{
+				{"60000.0", "1.0"},
+			},
+			Asks: []PriceLevel{
+				{"60001.0", "1.0"},
+			},
+		},
+	}
+
+	if err := validateOrderbookSnapshot(book); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateOrderbookRejectsDelta(t *testing.T) {
+	book := &OrderbookMessage{
+		Type: "delta",
+		Data: OrderbookData{
+			Symbol: "BTCUSDT",
+			Bids: []PriceLevel{
+				{"60000.0", "1.0"},
+			},
+			Asks: []PriceLevel{
+				{"60001.0", "1.0"},
+			},
+		},
+	}
+
+	if err := validateOrderbookSnapshot(book); err == nil {
+		t.Fatal("expected error for delta message")
 	}
 }

@@ -4,17 +4,18 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"sync"
+	"strconv"
 	"time"
 
 	"github.com/HyunTaek-Love/bybit-arbitrage/internal/config"
 	"github.com/HyunTaek-Love/bybit-arbitrage/internal/exchange/bybit"
 )
 
-type marketResult struct {
-	category  bybit.Category
-	orderbook *bybit.OrderbookMessage
-	err       error
+type marketUpdate struct {
+	category   bybit.Category
+	orderbook  *bybit.OrderbookMessage
+	receivedAt time.Time
+	err        error
 }
 
 func main() {
@@ -35,7 +36,7 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(
 		context.Background(),
-		20*time.Second,
+		30*time.Second,
 	)
 	defer cancel()
 
@@ -67,51 +68,179 @@ func main() {
 		fmt.Printf("%s WebSocket: CONNECTED\n", category)
 	}
 
-	results := make(chan marketResult, len(categories))
-
-	var wg sync.WaitGroup
+	updates := make(chan marketUpdate, 100)
 
 	for _, category := range categories {
-		wg.Add(1)
+		stream := streams[category]
 
-		go func(category bybit.Category) {
-			defer wg.Done()
+		go func(category bybit.Category, stream *bybit.Stream) {
+			err := stream.RunOrderbook(
+				ctx,
+				func(book *bybit.OrderbookMessage) error {
+					update := marketUpdate{
+						category:   category,
+						orderbook:  book,
+						receivedAt: time.Now(),
+					}
 
-			orderbook, err := streams[category].ReadOrderbook(ctx)
+					select {
+					case updates <- update:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				},
+			)
 
-			results <- marketResult{
-				category:  category,
-				orderbook: orderbook,
-				err:       err,
+			if err != nil && ctx.Err() == nil {
+				select {
+				case updates <- marketUpdate{
+					category: category,
+					err:      err,
+				}:
+				case <-ctx.Done():
+				}
 			}
-		}(category)
+		}(category, stream)
 	}
 
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
-
-	for result := range results {
-		if result.err != nil {
-			log.Printf("%s orderbook error: %v", result.category, result.err)
-			continue
-		}
-
-		book := result.orderbook
-
-		fmt.Println("--------------------------------")
-		fmt.Println("Market:", result.category)
-		fmt.Println("Symbol:", book.Data.Symbol)
-		fmt.Println("Update ID:", book.Data.UpdateID)
-		fmt.Println("Best Bid:", book.Data.Bids[0][0])
-		fmt.Println("Bid Size:", book.Data.Bids[0][1])
-		fmt.Println("Best Ask:", book.Data.Asks[0][0])
-		fmt.Println("Ask Size:", book.Data.Asks[0][1])
-		fmt.Println("Exchange Timestamp:", book.Ts)
-	}
+	latest := make(map[bybit.Category]marketUpdate)
+	lastPrint := time.Time{}
 
 	fmt.Println("--------------------------------")
-	fmt.Println("WebSocket Initial Orderbook: COMPLETED")
+	fmt.Println("Receiving live orderbook...")
+	fmt.Println("--------------------------------")
+
+	for {
+		select {
+		case <-ctx.Done():
+			fmt.Println("--------------------------------")
+			fmt.Println("Market Data Collection: COMPLETED")
+			fmt.Println("================================")
+			return
+
+		case update := <-updates:
+			if update.err != nil {
+				log.Printf(
+					"%s WebSocket error: %v",
+					update.category,
+					update.err,
+				)
+				return
+			}
+
+			latest[update.category] = update
+
+			if len(latest) < 2 {
+				continue
+			}
+
+			spot := latest[bybit.CategorySpot]
+			linear := latest[bybit.CategoryLinear]
+
+			// 오래된 호가끼리 비교하지 않도록 제한
+			now := time.Now()
+
+			if now.Sub(spot.receivedAt) > 5*time.Second ||
+				now.Sub(linear.receivedAt) > 5*time.Second {
+				continue
+			}
+
+			// 콘솔 출력은 최대 초당 한 번으로 제한
+			if !lastPrint.IsZero() &&
+				now.Sub(lastPrint) < time.Second {
+				continue
+			}
+
+			if err := printBasis(spot.orderbook, linear.orderbook); err != nil {
+				log.Printf("Basis calculation error: %v", err)
+				continue
+			}
+
+			lastPrint = now
+		}
+	}
+}
+
+func printBasis(
+	spot *bybit.OrderbookMessage,
+	linear *bybit.OrderbookMessage,
+) error {
+	spotBid, err := strconv.ParseFloat(spot.Data.Bids[0][0], 64)
+	if err != nil {
+		return fmt.Errorf("parse spot bid: %w", err)
+	}
+
+	spotAsk, err := strconv.ParseFloat(spot.Data.Asks[0][0], 64)
+	if err != nil {
+		return fmt.Errorf("parse spot ask: %w", err)
+	}
+
+	linearBid, err := strconv.ParseFloat(linear.Data.Bids[0][0], 64)
+	if err != nil {
+		return fmt.Errorf("parse linear bid: %w", err)
+	}
+
+	linearAsk, err := strconv.ParseFloat(linear.Data.Asks[0][0], 64)
+	if err != nil {
+		return fmt.Errorf("parse linear ask: %w", err)
+	}
+
+	if spotAsk <= 0 || linearAsk <= 0 {
+		return fmt.Errorf("invalid ask price")
+	}
+
+	spotMid := (spotBid + spotAsk) / 2
+	linearMid := (linearBid + linearAsk) / 2
+
+	midBasis := (linearMid - spotMid) / spotMid * 100
+
+	// 현물 매수 + 선물 매도
+	spotBuyLinearSell := (linearBid - spotAsk) / spotAsk * 100
+
+	// 선물 매수 + 현물 매도
+	linearBuySpotSell := (spotBid - linearAsk) / linearAsk * 100
+
+	timestampDiff := time.Duration(spot.Ts-linear.Ts) * time.Millisecond
+
+	fmt.Println()
 	fmt.Println("================================")
+	fmt.Println("BTCUSDT LIVE BASIS")
+	fmt.Println("================================")
+
+	fmt.Printf(
+		"Spot  | Bid: %.2f | Ask: %.2f\n",
+		spotBid,
+		spotAsk,
+	)
+
+	fmt.Printf(
+		"Linear| Bid: %.2f | Ask: %.2f\n",
+		linearBid,
+		linearAsk,
+	)
+
+	fmt.Println("--------------------------------")
+
+	fmt.Printf("Spot Mid Price:   %.2f\n", spotMid)
+	fmt.Printf("Linear Mid Price: %.2f\n", linearMid)
+	fmt.Printf("Mid Basis:        %.5f%%\n", midBasis)
+
+	fmt.Println("--------------------------------")
+
+	fmt.Printf(
+		"Buy Spot / Sell Linear: %.5f%%\n",
+		spotBuyLinearSell,
+	)
+
+	fmt.Printf(
+		"Buy Linear / Sell Spot: %.5f%%\n",
+		linearBuySpotSell,
+	)
+
+	fmt.Println("--------------------------------")
+	fmt.Printf("Exchange Timestamp Difference: %s\n", timestampDiff)
+	fmt.Println("================================")
+
+	return nil
 }
