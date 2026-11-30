@@ -86,3 +86,17 @@ func (c *Client) GetServerTime(ctx context.Context) (time.Time, error) {
 
 	return time.UnixMilli(result.Time), nil
 }
+
+func newGetRequest(ctx context.Context, endpoint string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		endpoint,
+		nil,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+
+	return req, nil
+}
