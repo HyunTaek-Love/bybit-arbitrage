@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 )
@@ -17,6 +18,7 @@ const (
 
 type Instrument struct {
 	Symbol        string        `json:"symbol"`
+	ContractType  string        `json:"contractType"`
 	Status        string        `json:"status"`
 	BaseCoin      string        `json:"baseCoin"`
 	QuoteCoin     string        `json:"quoteCoin"`
@@ -41,7 +43,8 @@ type LotSizeFilter struct {
 }
 
 type instrumentListResult struct {
-	List []Instrument `json:"list"`
+	List           []Instrument `json:"list"`
+	NextPageCursor string       `json:"nextPageCursor"`
 }
 
 func (c *Client) GetInstrumentInfo(
@@ -107,6 +110,112 @@ func (c *Client) GetInstrumentInfo(
 	}
 
 	return result.List, nil
+}
+
+func (c *Client) GetInstrumentList(
+	ctx context.Context,
+	category Category,
+) ([]Instrument, error) {
+	if category != CategorySpot && category != CategoryLinear {
+		return nil, fmt.Errorf("unsupported category: %s", category)
+	}
+
+	var instruments []Instrument
+	cursor := ""
+
+	for {
+		params := url.Values{}
+		params.Set("category", string(category))
+
+		// Linear만 페이지네이션 지원
+		if category == CategoryLinear {
+			params.Set("limit", "1000")
+
+			if cursor != "" {
+				params.Set("cursor", cursor)
+			}
+		}
+
+		endpoint := c.baseURL +
+			"/v5/market/instruments-info?" +
+			params.Encode()
+
+		req, err := newGetRequest(ctx, endpoint)
+		if err != nil {
+			return nil, err
+		}
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("send request: %w", err)
+		}
+
+		if resp.StatusCode != http.StatusOK {
+			statusCode := resp.StatusCode
+			resp.Body.Close()
+
+			return nil, fmt.Errorf(
+				"unexpected HTTP status: %d",
+				statusCode,
+			)
+		}
+
+		var apiResult apiResponse
+
+		err = json.NewDecoder(resp.Body).Decode(&apiResult)
+		resp.Body.Close()
+
+		if err != nil {
+			return nil, fmt.Errorf("decode response: %w", err)
+		}
+
+		if apiResult.RetCode != 0 {
+			return nil, fmt.Errorf(
+				"bybit API error: code=%d, message=%s",
+				apiResult.RetCode,
+				apiResult.RetMsg,
+			)
+		}
+
+		var result instrumentListResult
+
+		if err := json.Unmarshal(apiResult.Result, &result); err != nil {
+			return nil, fmt.Errorf(
+				"decode instrument list: %w",
+				err,
+			)
+		}
+
+		instruments = append(instruments, result.List...)
+
+		// Spot은 한 번의 요청으로 종료
+		if category == CategorySpot {
+			break
+		}
+
+		// Linear의 다음 페이지가 없으면 종료
+		if result.NextPageCursor == "" {
+			break
+		}
+
+		if result.NextPageCursor == cursor {
+			return nil, fmt.Errorf(
+				"pagination cursor did not change: %s",
+				cursor,
+			)
+		}
+
+		cursor = result.NextPageCursor
+	}
+
+	if len(instruments) == 0 {
+		return nil, fmt.Errorf(
+			"instrument list is empty: category=%s",
+			category,
+		)
+	}
+
+	return instruments, nil
 }
 
 func (i Instrument) Validate(category Category) error {

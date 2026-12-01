@@ -167,3 +167,187 @@ func TestInstrumentValidateMissingConstraint(t *testing.T) {
 		t.Fatal("expected error for missing order constraints")
 	}
 }
+
+func TestGetInstrumentListSpot(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("category") != "spot" {
+				t.Errorf("unexpected category")
+			}
+
+			if r.URL.Query().Has("limit") {
+				t.Errorf("spot request must not include limit")
+			}
+
+			if r.URL.Query().Has("cursor") {
+				t.Errorf("spot request must not include cursor")
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+
+			_, _ = w.Write([]byte(`{
+                "retCode": 0,
+                "retMsg": "OK",
+                "result": {
+                    "list": [
+                        {
+                            "symbol": "BTCUSDT",
+                            "status": "Trading",
+                            "baseCoin": "BTC",
+                            "quoteCoin": "USDT"
+                        },
+                        {
+                            "symbol": "ETHUSDT",
+                            "status": "Trading",
+                            "baseCoin": "ETH",
+                            "quoteCoin": "USDT"
+                        }
+                    ]
+                },
+                "time": 1796000000000
+            }`))
+		},
+	))
+	defer server.Close()
+
+	client := &Client{
+		baseURL:    server.URL,
+		httpClient: server.Client(),
+	}
+
+	instruments, err := client.GetInstrumentList(
+		context.Background(),
+		CategorySpot,
+	)
+	if err != nil {
+		t.Fatalf("GetInstrumentList failed: %v", err)
+	}
+
+	if len(instruments) != 2 {
+		t.Fatalf(
+			"expected 2 instruments, got %d",
+			len(instruments),
+		)
+	}
+
+	if instruments[0].Symbol != "BTCUSDT" {
+		t.Errorf("unexpected first symbol: %s", instruments[0].Symbol)
+	}
+}
+
+func TestGetInstrumentListLinearPagination(t *testing.T) {
+	requestCount := 0
+
+	server := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			requestCount++
+
+			if r.URL.Query().Get("category") != "linear" {
+				t.Errorf("unexpected category")
+			}
+
+			if r.URL.Query().Get("limit") != "1000" {
+				t.Errorf("unexpected limit")
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+
+			if requestCount == 1 {
+				if r.URL.Query().Has("cursor") {
+					t.Errorf("first request must not include cursor")
+				}
+
+				_, _ = w.Write([]byte(`{
+                    "retCode": 0,
+                    "retMsg": "OK",
+                    "result": {
+                        "list": [
+                            {
+                                "symbol": "BTCUSDT",
+                                "contractType": "LinearPerpetual",
+                                "status": "Trading",
+                                "baseCoin": "BTC",
+                                "quoteCoin": "USDT"
+                            }
+                        ],
+                        "nextPageCursor": "next-page"
+                    },
+                    "time": 1796000000000
+                }`))
+
+				return
+			}
+
+			if r.URL.Query().Get("cursor") != "next-page" {
+				t.Errorf("unexpected cursor: %s",
+					r.URL.Query().Get("cursor"))
+			}
+
+			_, _ = w.Write([]byte(`{
+                "retCode": 0,
+                "retMsg": "OK",
+                "result": {
+                    "list": [
+                        {
+                            "symbol": "ETHUSDT",
+                            "contractType": "LinearPerpetual",
+                            "status": "Trading",
+                            "baseCoin": "ETH",
+                            "quoteCoin": "USDT"
+                        }
+                    ],
+                    "nextPageCursor": ""
+                },
+                "time": 1796000000000
+            }`))
+		},
+	))
+	defer server.Close()
+
+	client := &Client{
+		baseURL:    server.URL,
+		httpClient: server.Client(),
+	}
+
+	instruments, err := client.GetInstrumentList(
+		context.Background(),
+		CategoryLinear,
+	)
+	if err != nil {
+		t.Fatalf("GetInstrumentList failed: %v", err)
+	}
+
+	if requestCount != 2 {
+		t.Fatalf(
+			"expected 2 requests, got %d",
+			requestCount,
+		)
+	}
+
+	if len(instruments) != 2 {
+		t.Fatalf(
+			"expected 2 instruments, got %d",
+			len(instruments),
+		)
+	}
+
+	if instruments[0].ContractType != "LinearPerpetual" {
+		t.Errorf(
+			"unexpected contract type: %s",
+			instruments[0].ContractType,
+		)
+	}
+}
+
+func TestGetInstrumentListInvalidCategory(t *testing.T) {
+	client := NewTestnetClient()
+
+	_, err := client.GetInstrumentList(
+		context.Background(),
+		Category("invalid"),
+	)
+
+	if err == nil {
+		t.Fatal("expected error for invalid category")
+	}
+}
