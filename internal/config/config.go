@@ -6,6 +6,24 @@ import (
 	"strings"
 )
 
+type RunMode string
+
+const (
+	ModeSingle RunMode = "single"
+	ModeTop10  RunMode = "top10"
+)
+
+func ParseRunMode(value string) (RunMode, error) {
+	mode := RunMode(strings.ToLower(strings.TrimSpace(value)))
+
+	switch mode {
+	case ModeSingle, ModeTop10:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("unsupported run mode: %s", value)
+	}
+}
+
 type Config struct {
 	MarketDataEnv string
 	TradingEnv    string

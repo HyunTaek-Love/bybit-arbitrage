@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log"
 	"strconv"
@@ -19,13 +20,34 @@ type marketUpdate struct {
 }
 
 func main() {
+	modeArg := flag.String(
+		"mode",
+		"single",
+		"execution mode: single or top10",
+	)
+	flag.Parse()
+
+	runMode, err := config.ParseRunMode(*modeArg)
+	if err != nil {
+		log.Fatalf("Run mode error: %v", err)
+	}
+
 	fmt.Println("================================")
 	fmt.Println("       BYBIT ARBITRAGE")
 	fmt.Println("================================")
 
+	fmt.Println("Execution Mode:", runMode)
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("Configuration error: %v", err)
+	}
+
+	if runMode == config.ModeTop10 {
+		log.Fatal(
+			"TOP10 mode is not implemented yet. " +
+				"Please continue with STEP 2-11.",
+		)
 	}
 
 	fmt.Println("Market Data Environment:", cfg.MarketDataEnv)
