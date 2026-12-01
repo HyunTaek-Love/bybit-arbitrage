@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 )
 
@@ -22,6 +23,7 @@ type Instrument struct {
 	Status        string        `json:"status"`
 	BaseCoin      string        `json:"baseCoin"`
 	QuoteCoin     string        `json:"quoteCoin"`
+	SettleCoin    string        `json:"settleCoin"`
 	PriceFilter   PriceFilter   `json:"priceFilter"`
 	LotSizeFilter LotSizeFilter `json:"lotSizeFilter"`
 }
@@ -287,4 +289,64 @@ func validatePositiveValue(name, value string) error {
 	}
 
 	return nil
+}
+
+type InstrumentPair struct {
+	Symbol string
+	Spot   Instrument
+	Linear Instrument
+}
+
+// Spot과 USDT 무기한 선물 양쪽에서 거래 가능한 공통 종목만 반환한다.
+func FindCommonUSDTPerpetualPairs(
+	spotInstruments []Instrument,
+	linearInstruments []Instrument,
+) []InstrumentPair {
+	spotMap := make(map[string]Instrument)
+
+	for _, spot := range spotInstruments {
+		if spot.Symbol == "" ||
+			spot.BaseCoin == "" ||
+			spot.Status != "Trading" ||
+			spot.QuoteCoin != "USDT" {
+			continue
+		}
+
+		spotMap[spot.Symbol] = spot
+	}
+
+	pairs := make([]InstrumentPair, 0)
+
+	for _, linear := range linearInstruments {
+		if linear.Symbol == "" ||
+			linear.BaseCoin == "" ||
+			linear.Status != "Trading" ||
+			linear.ContractType != "LinearPerpetual" ||
+			linear.QuoteCoin != "USDT" ||
+			linear.SettleCoin != "USDT" {
+			continue
+		}
+
+		spot, exists := spotMap[linear.Symbol]
+		if !exists {
+			continue
+		}
+
+		// 동일 심볼이어도 기초자산이 다르면 제외한다.
+		if spot.BaseCoin != linear.BaseCoin {
+			continue
+		}
+
+		pairs = append(pairs, InstrumentPair{
+			Symbol: linear.Symbol,
+			Spot:   spot,
+			Linear: linear,
+		})
+	}
+
+	sort.Slice(pairs, func(i, j int) bool {
+		return pairs[i].Symbol < pairs[j].Symbol
+	})
+
+	return pairs
 }

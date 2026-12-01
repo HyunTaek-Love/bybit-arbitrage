@@ -351,3 +351,118 @@ func TestGetInstrumentListInvalidCategory(t *testing.T) {
 		t.Fatal("expected error for invalid category")
 	}
 }
+
+func TestFindCommonUSDTPerpetualPairs(t *testing.T) {
+	spot := []Instrument{
+		{
+			Symbol:    "BTCUSDT",
+			Status:    "Trading",
+			BaseCoin:  "BTC",
+			QuoteCoin: "USDT",
+		},
+		{
+			Symbol:    "ETHUSDT",
+			Status:    "Trading",
+			BaseCoin:  "ETH",
+			QuoteCoin: "USDT",
+		},
+		{
+			Symbol:    "XRPUSDT",
+			Status:    "Trading",
+			BaseCoin:  "XRP",
+			QuoteCoin: "USDT",
+		},
+		{
+			Symbol:    "SOLUSDC",
+			Status:    "Trading",
+			BaseCoin:  "SOL",
+			QuoteCoin: "USDC",
+		},
+		{
+			Symbol:    "DOGEUSDT",
+			Status:    "Closed",
+			BaseCoin:  "DOGE",
+			QuoteCoin: "USDT",
+		},
+	}
+
+	linear := []Instrument{
+		{
+			Symbol:       "BTCUSDT",
+			ContractType: "LinearPerpetual",
+			Status:       "Trading",
+			BaseCoin:     "BTC",
+			QuoteCoin:    "USDT",
+			SettleCoin:   "USDT",
+		},
+		{
+			Symbol:       "ETHUSDT",
+			ContractType: "LinearPerpetual",
+			Status:       "Trading",
+			BaseCoin:     "ETH",
+			QuoteCoin:    "USDT",
+			SettleCoin:   "USDT",
+		},
+		{
+			Symbol:       "XRPUSDT",
+			ContractType: "LinearFutures",
+			Status:       "Trading",
+			BaseCoin:     "XRP",
+			QuoteCoin:    "USDT",
+			SettleCoin:   "USDT",
+		},
+		{
+			Symbol:       "SOLUSDT",
+			ContractType: "LinearPerpetual",
+			Status:       "Trading",
+			BaseCoin:     "SOL",
+			QuoteCoin:    "USDT",
+			SettleCoin:   "USDT",
+		},
+		{
+			Symbol:       "DOGEUSDT",
+			ContractType: "LinearPerpetual",
+			Status:       "Trading",
+			BaseCoin:     "DOGE",
+			QuoteCoin:    "USDT",
+			SettleCoin:   "USDT",
+		},
+		{
+			Symbol:       "ADAUSDT",
+			ContractType: "LinearPerpetual",
+			Status:       "Trading",
+			BaseCoin:     "ADA",
+			QuoteCoin:    "USDC",
+			SettleCoin:   "USDC",
+		},
+	}
+
+	pairs := FindCommonUSDTPerpetualPairs(spot, linear)
+
+	if len(pairs) != 2 {
+		t.Fatalf("expected 2 pairs, got %d", len(pairs))
+	}
+
+	if pairs[0].Symbol != "BTCUSDT" {
+		t.Errorf("unexpected first symbol: %s", pairs[0].Symbol)
+	}
+
+	if pairs[1].Symbol != "ETHUSDT" {
+		t.Errorf("unexpected second symbol: %s", pairs[1].Symbol)
+	}
+
+	for _, pair := range pairs {
+		if pair.Spot.Symbol != pair.Linear.Symbol {
+			t.Errorf("symbol mismatch: spot=%s linear=%s",
+				pair.Spot.Symbol, pair.Linear.Symbol)
+		}
+	}
+}
+
+func TestFindCommonUSDTPerpetualPairsEmpty(t *testing.T) {
+	pairs := FindCommonUSDTPerpetualPairs(nil, nil)
+
+	if len(pairs) != 0 {
+		t.Fatalf("expected 0 pairs, got %d", len(pairs))
+	}
+}
