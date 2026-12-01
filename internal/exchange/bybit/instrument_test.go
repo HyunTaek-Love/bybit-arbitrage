@@ -101,3 +101,69 @@ func TestGetInstrumentInfoInvalidCategory(t *testing.T) {
 		t.Fatal("expected error for invalid category")
 	}
 }
+
+func TestInstrumentValidateSpot(t *testing.T) {
+	instrument := Instrument{
+		Symbol: "BTCUSDT",
+		Status: "Trading",
+		PriceFilter: PriceFilter{
+			TickSize: "0.1",
+		},
+		LotSizeFilter: LotSizeFilter{
+			BasePrecision:  "0.000001",
+			QuotePrecision: "0.0000001",
+			MinOrderAmt:    "5",
+		},
+	}
+
+	if err := instrument.Validate(CategorySpot); err != nil {
+		t.Fatalf("spot validation failed: %v", err)
+	}
+}
+
+func TestInstrumentValidateLinear(t *testing.T) {
+	instrument := Instrument{
+		Symbol: "BTCUSDT",
+		Status: "Trading",
+		PriceFilter: PriceFilter{
+			TickSize: "0.1",
+		},
+		LotSizeFilter: LotSizeFilter{
+			MinOrderQty:      "0.001",
+			QtyStep:          "0.001",
+			MinNotionalValue: "5",
+		},
+	}
+
+	if err := instrument.Validate(CategoryLinear); err != nil {
+		t.Fatalf("linear validation failed: %v", err)
+	}
+}
+
+func TestInstrumentValidateInvalidStatus(t *testing.T) {
+	instrument := Instrument{
+		Symbol: "BTCUSDT",
+		Status: "Closed",
+		PriceFilter: PriceFilter{
+			TickSize: "0.1",
+		},
+	}
+
+	if err := instrument.Validate(CategorySpot); err == nil {
+		t.Fatal("expected error for non-trading instrument")
+	}
+}
+
+func TestInstrumentValidateMissingConstraint(t *testing.T) {
+	instrument := Instrument{
+		Symbol: "BTCUSDT",
+		Status: "Trading",
+		PriceFilter: PriceFilter{
+			TickSize: "0.1",
+		},
+	}
+
+	if err := instrument.Validate(CategoryLinear); err == nil {
+		t.Fatal("expected error for missing order constraints")
+	}
+}

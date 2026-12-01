@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strconv"
 )
 
 type Category string
@@ -15,10 +16,10 @@ const (
 )
 
 type Instrument struct {
-	Symbol        string `json:"symbol"`
-	Status        string `json:"status"`
-	BaseCoin      string `json:"baseCoin"`
-	QuoteCoin     string `json:"quoteCoin"`
+	Symbol        string        `json:"symbol"`
+	Status        string        `json:"status"`
+	BaseCoin      string        `json:"baseCoin"`
+	QuoteCoin     string        `json:"quoteCoin"`
 	PriceFilter   PriceFilter   `json:"priceFilter"`
 	LotSizeFilter LotSizeFilter `json:"lotSizeFilter"`
 }
@@ -29,8 +30,8 @@ type PriceFilter struct {
 
 type LotSizeFilter struct {
 	// Linear fields
-	MinOrderQty     string `json:"minOrderQty"`
-	QtyStep         string `json:"qtyStep"`
+	MinOrderQty      string `json:"minOrderQty"`
+	QtyStep          string `json:"qtyStep"`
 	MinNotionalValue string `json:"minNotionalValue"`
 
 	// Spot fields
@@ -106,4 +107,75 @@ func (c *Client) GetInstrumentInfo(
 	}
 
 	return result.List, nil
+}
+
+func (i Instrument) Validate(category Category) error {
+	if i.Symbol == "" {
+		return fmt.Errorf("instrument symbol is empty")
+	}
+
+	if i.Status != "Trading" {
+		return fmt.Errorf(
+			"instrument is not trading: %s",
+			i.Status,
+		)
+	}
+
+	if err := validatePositiveValue(
+		"tickSize",
+		i.PriceFilter.TickSize,
+	); err != nil {
+		return err
+	}
+
+	switch category {
+	case CategorySpot:
+		// Spot은 minOrderQty 대신 minOrderAmt를 기준으로 확인한다.
+		values := map[string]string{
+			"basePrecision":  i.LotSizeFilter.BasePrecision,
+			"quotePrecision": i.LotSizeFilter.QuotePrecision,
+			"minOrderAmt":    i.LotSizeFilter.MinOrderAmt,
+		}
+
+		for name, value := range values {
+			if err := validatePositiveValue(name, value); err != nil {
+				return err
+			}
+		}
+
+	case CategoryLinear:
+		values := map[string]string{
+			"minOrderQty":      i.LotSizeFilter.MinOrderQty,
+			"qtyStep":          i.LotSizeFilter.QtyStep,
+			"minNotionalValue": i.LotSizeFilter.MinNotionalValue,
+		}
+
+		for name, value := range values {
+			if err := validatePositiveValue(name, value); err != nil {
+				return err
+			}
+		}
+
+	default:
+		return fmt.Errorf("unsupported category: %s", category)
+	}
+
+	return nil
+}
+
+func validatePositiveValue(name, value string) error {
+	if value == "" {
+		return fmt.Errorf("%s is empty", name)
+	}
+
+	number, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return fmt.Errorf("%s is invalid: %w", name, err)
+	}
+
+	if number <= 0 {
+		return fmt.Errorf("%s must be greater than zero", name)
+	}
+
+	return nil
 }

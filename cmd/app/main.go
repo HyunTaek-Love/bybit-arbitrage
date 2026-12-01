@@ -37,6 +37,73 @@ func main() {
 		log.Fatalf("REST client initialization failed: %v", err)
 	}
 
+	// 현물 및 선물 종목 정보 조회
+	spotInstruments, err := client.GetInstrumentInfo(
+		context.Background(),
+		bybit.CategorySpot,
+		"BTCUSDT",
+	)
+	if err != nil {
+		log.Fatalf("Spot instrument info failed: %v", err)
+	}
+
+	linearInstruments, err := client.GetInstrumentInfo(
+		context.Background(),
+		bybit.CategoryLinear,
+		"BTCUSDT",
+	)
+	if err != nil {
+		log.Fatalf("Linear instrument info failed: %v", err)
+	}
+
+	if len(spotInstruments) != 1 || len(linearInstruments) != 1 {
+		log.Fatal("unexpected instrument response")
+	}
+
+	spotInstrument := spotInstruments[0]
+	linearInstrument := linearInstruments[0]
+
+	if spotInstrument.Symbol != "BTCUSDT" {
+		log.Fatalf("unexpected spot symbol: %s", spotInstrument.Symbol)
+	}
+
+	if linearInstrument.Symbol != "BTCUSDT" {
+		log.Fatalf("unexpected linear symbol: %s", linearInstrument.Symbol)
+	}
+
+	if err := spotInstrument.Validate(bybit.CategorySpot); err != nil {
+		log.Fatalf("Spot instrument validation failed: %v", err)
+	}
+
+	if err := linearInstrument.Validate(bybit.CategoryLinear); err != nil {
+		log.Fatalf("Linear instrument validation failed: %v", err)
+	}
+
+	fmt.Println("--------------------------------")
+	fmt.Println("INSTRUMENT INFORMATION")
+	fmt.Println("--------------------------------")
+
+	fmt.Printf(
+		"Spot  | Symbol: %s | Status: %s | TickSize: %s | MinOrderAmt: %s\n",
+		spotInstrument.Symbol,
+		spotInstrument.Status,
+		spotInstrument.PriceFilter.TickSize,
+		spotInstrument.LotSizeFilter.MinOrderAmt,
+	)
+
+	fmt.Printf(
+		"Linear| Symbol: %s | Status: %s | TickSize: %s | MinQty: %s | QtyStep: %s | MinNotional: %s\n",
+		linearInstrument.Symbol,
+		linearInstrument.Status,
+		linearInstrument.PriceFilter.TickSize,
+		linearInstrument.LotSizeFilter.MinOrderQty,
+		linearInstrument.LotSizeFilter.QtyStep,
+		linearInstrument.LotSizeFilter.MinNotionalValue,
+	)
+
+	fmt.Println("Instrument Validation: PASSED")
+	fmt.Println("--------------------------------")
+
 	ctx, cancel := context.WithTimeout(
 		context.Background(),
 		30*time.Second,
