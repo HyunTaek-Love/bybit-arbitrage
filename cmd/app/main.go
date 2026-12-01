@@ -32,7 +32,10 @@ func main() {
 	fmt.Println("Trading Environment:", cfg.TradingEnv)
 	fmt.Println("--------------------------------")
 
-	client := bybit.NewTestnetClient()
+	client, err := bybit.NewClient(cfg.MarketDataEnv)
+	if err != nil {
+		log.Fatalf("REST client initialization failed: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(
 		context.Background(),

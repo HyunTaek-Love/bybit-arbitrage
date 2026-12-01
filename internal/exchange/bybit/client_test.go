@@ -82,3 +82,38 @@ func TestGetServerTimeAPIError(t *testing.T) {
 		t.Fatal("expected API error, got nil")
 	}
 }
+func TestNewClientEnvironment(t *testing.T) {
+	tests := []struct {
+		environment string
+		expectedURL string
+	}{
+		{"mainnet", mainnetBaseURL},
+		{"testnet", testnetBaseURL},
+	}
+
+	for _, test := range tests {
+		client, err := NewClient(test.environment)
+		if err != nil {
+			t.Fatalf(
+				"NewClient failed: %v",
+				err,
+			)
+		}
+
+		if client.baseURL != test.expectedURL {
+			t.Errorf(
+				"expected %s, got %s",
+				test.expectedURL,
+				client.baseURL,
+			)
+		}
+	}
+}
+
+func TestNewClientInvalidEnvironment(t *testing.T) {
+	_, err := NewClient("invalid")
+
+	if err == nil {
+		t.Fatal("expected error for invalid environment")
+	}
+}

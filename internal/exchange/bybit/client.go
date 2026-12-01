@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const testnetBaseURL = "https://api-testnet.bybit.com"
+const (
+	mainnetBaseURL = "https://api.bybit.com"
+	testnetBaseURL = "https://api-testnet.bybit.com"
+)
 
 type Client struct {
 	baseURL    string
@@ -27,13 +30,32 @@ type serverTimeResult struct {
 	TimeNano   string `json:"timeNano"`
 }
 
-func NewTestnetClient() *Client {
+func NewClient(environment string) (*Client, error) {
+	var baseURL string
+
+	switch environment {
+	case "mainnet":
+		baseURL = mainnetBaseURL
+	case "testnet":
+		baseURL = testnetBaseURL
+	default:
+		return nil, fmt.Errorf(
+			"unsupported environment: %s",
+			environment,
+		)
+	}
+
 	return &Client{
-		baseURL: testnetBaseURL,
+		baseURL: baseURL,
 		httpClient: &http.Client{
 			Timeout: 5 * time.Second,
 		},
-	}
+	}, nil
+}
+
+func NewTestnetClient() *Client {
+	client, _ := NewClient("testnet")
+	return client
 }
 
 func (c *Client) GetServerTime(ctx context.Context) (time.Time, error) {
