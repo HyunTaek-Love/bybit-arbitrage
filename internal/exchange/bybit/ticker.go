@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"sort"
 	"strconv"
@@ -122,39 +123,23 @@ func RankBasisCandidates(
 		}
 
 		spotBid, err := strconv.ParseFloat(spot.Bid1Price, 64)
-		if err != nil {
-			return nil, fmt.Errorf(
-				"invalid spot bid for %s: %w",
-				pair.Symbol,
-				err,
-			)
+		if err != nil || !isPositiveFinite(spotBid) {
+			continue
 		}
 
 		spotAsk, err := strconv.ParseFloat(spot.Ask1Price, 64)
-		if err != nil {
-			return nil, fmt.Errorf(
-				"invalid spot ask for %s: %w",
-				pair.Symbol,
-				err,
-			)
+		if err != nil || !isPositiveFinite(spotAsk) {
+			continue
 		}
 
 		linearBid, err := strconv.ParseFloat(linear.Bid1Price, 64)
-		if err != nil {
-			return nil, fmt.Errorf(
-				"invalid linear bid for %s: %w",
-				pair.Symbol,
-				err,
-			)
+		if err != nil || !isPositiveFinite(linearBid) {
+			continue
 		}
 
 		linearAsk, err := strconv.ParseFloat(linear.Ask1Price, 64)
-		if err != nil {
-			return nil, fmt.Errorf(
-				"invalid linear ask for %s: %w",
-				pair.Symbol,
-				err,
-			)
+		if err != nil || !isPositiveFinite(linearAsk) {
+			continue
 		}
 
 		if spotBid <= 0 || spotAsk <= 0 ||
@@ -195,4 +180,10 @@ func absFloat64(value float64) float64 {
 		return -value
 	}
 	return value
+}
+
+func isPositiveFinite(value float64) bool {
+	return value > 0 &&
+		!math.IsNaN(value) &&
+		!math.IsInf(value, 0)
 }

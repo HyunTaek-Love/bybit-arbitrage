@@ -43,13 +43,6 @@ func main() {
 		log.Fatalf("Configuration error: %v", err)
 	}
 
-	if runMode == config.ModeTop10 {
-		log.Fatal(
-			"TOP10 mode is not implemented yet. " +
-				"Please continue with STEP 2-11.",
-		)
-	}
-
 	fmt.Println("Market Data Environment:", cfg.MarketDataEnv)
 	fmt.Println("Trading Environment:", cfg.TradingEnv)
 	fmt.Println("--------------------------------")
@@ -57,6 +50,24 @@ func main() {
 	client, err := bybit.NewClient(cfg.MarketDataEnv)
 	if err != nil {
 		log.Fatalf("REST client initialization failed: %v", err)
+	}
+
+	if runMode == config.ModeTop10 {
+		ctx, cancel := context.WithTimeout(
+			context.Background(),
+			30*time.Second,
+		)
+		defer cancel()
+
+		if err := runTop10(
+			ctx,
+			client,
+			cfg.MarketDataEnv,
+		); err != nil {
+			log.Fatalf("TOP10 execution failed: %v", err)
+		}
+
+		return
 	}
 
 	// 현물 및 선물 종목 정보 조회
