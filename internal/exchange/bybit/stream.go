@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -79,13 +80,70 @@ func (c *Client) ConnectOrderbookStream(
 	symbol string,
 	environment string,
 ) (*Stream, error) {
-	if symbol == "" {
-		return nil, fmt.Errorf("symbol is required")
-	}
+	return c.ConnectOrderbookStreamMulti(
+		ctx,
+		category,
+		[]string{symbol},
+		environment,
+	)
+}
 
+// 여러 종목의 Level 1 호가를 하나의 WebSocket 연결로 구독한다.
+func (c *Client) ConnectOrderbookStreamMulti(
+	ctx context.Context,
+	category Category,
+	symbols []string,
+	environment string,
+) (*Stream, error) {
 	endpoint, err := websocketEndpoint(category, environment)
 	if err != nil {
 		return nil, err
+	}
+
+	topics, err := buildOrderbookTopics(symbols)
+	if err != nil {
+		return nil, err
+	}
+
+	return connectOrderbookStream(ctx, endpoint, topics)
+}
+
+func buildOrderbookTopics(symbols []string) ([]string, error) {
+	if len(symbols) == 0 {
+		return nil, fmt.Errorf("symbols are required")
+	}
+
+	topics := make([]string, 0, len(symbols))
+	seen := make(map[string]struct{})
+
+	for _, symbol := range symbols {
+		symbol = strings.TrimSpace(symbol)
+
+		if symbol == "" {
+			return nil, fmt.Errorf("symbol must not be empty")
+		}
+
+		if _, exists := seen[symbol]; exists {
+			return nil, fmt.Errorf(
+				"duplicate symbol: %s",
+				symbol,
+			)
+		}
+
+		seen[symbol] = struct{}{}
+		topics = append(topics, "orderbook.1."+symbol)
+	}
+
+	return topics, nil
+}
+
+func connectOrderbookStream(
+	ctx context.Context,
+	endpoint string,
+	topics []string,
+) (*Stream, error) {
+	if len(topics) == 0 {
+		return nil, fmt.Errorf("subscription topics are required")
 	}
 
 	dialer := websocket.Dialer{
@@ -101,7 +159,7 @@ func (c *Client) ConnectOrderbookStream(
 
 	request := subscribeRequest{
 		Op:   "subscribe",
-		Args: []string{"orderbook.1." + symbol},
+		Args: topics,
 	}
 
 	stream.writeMu.Lock()
