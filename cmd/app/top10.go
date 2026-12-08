@@ -91,38 +91,75 @@ func runTop10(
 		return fmt.Errorf("get linear tickers: %w", err)
 	}
 
-	candidates, err := bybit.RankBasisCandidates(
+	
+	mainCandidates, err := bybit.RankSpotBuyLinearSellCandidates(
 		validPairs,
 		spotTickers,
 		linearTickers,
 		top10Limit,
 	)
 	if err != nil {
-		return fmt.Errorf("rank basis candidates: %w", err)
+		return fmt.Errorf("rank main candidates: %w", err)
 	}
 
-	if len(candidates) == 0 {
-		return fmt.Errorf("no valid basis candidates")
+	referenceCandidates, err := bybit.RankSpotSellLinearBuyCandidates(
+		validPairs,
+		spotTickers,
+		linearTickers,
+		top10Limit,
+	)
+	if err != nil {
+		return fmt.Errorf("rank reference candidates: %w", err)
 	}
 
-	symbols := make([]string, 0, len(candidates))
-	selected := make(map[string]struct{}, len(candidates))
+	if len(mainCandidates) == 0 && len(referenceCandidates) == 0 {
+		return fmt.Errorf("no positive entry edge candidates")
+	}
+
+	// 두 전략의 종목을 합쳐 웹소켓 구독 대상을 만든다.
+	symbols := make([]string, 0, top10Limit*2)
+	selected := make(map[string]struct{}, top10Limit*2)
+
+	addCandidates := func(candidates []bybit.BasisCandidate) {
+		for _, candidate := range candidates {
+			if _, exists := selected[candidate.Symbol]; exists {
+				continue
+			}
+
+			selected[candidate.Symbol] = struct{}{}
+			symbols = append(symbols, candidate.Symbol)
+		}
+	}
+
+	addCandidates(mainCandidates)
+	addCandidates(referenceCandidates)
 
 	fmt.Println("--------------------------------")
-	fmt.Println("INITIAL TOP10 CANDIDATES")
+	fmt.Println("INITIAL TOP10")
 	fmt.Println("--------------------------------")
-	fmt.Printf("%-5s %-15s %15s\n", "Rank", "Symbol", "Mid Basis")
+	fmt.Println("[MAIN] Spot Buy + Linear Sell")
+	fmt.Printf("%-5s %-15s %15s\n", "Rank", "Symbol", "Entry Edge")
 
-	for i, candidate := range candidates {
+	for i, candidate := range mainCandidates {
 		fmt.Printf(
 			"%-5d %-15s %14.5f%%\n",
 			i+1,
 			candidate.Symbol,
-			candidate.MidBasis,
+			candidate.SpotBuyLinearSellEdge,
 		)
+	}
 
-		symbols = append(symbols, candidate.Symbol)
-		selected[candidate.Symbol] = struct{}{}
+	fmt.Println("--------------------------------")
+	fmt.Println("[REFERENCE] Spot Sell + Linear Buy")
+	fmt.Printf("%-5s %-15s %15s\n", "Rank", "Symbol", "Entry Edge")
+
+	for i, candidate := range referenceCandidates {
+		fmt.Printf(
+			"%-5d %-15s %14.5f%%\n",
+			i+1,
+			candidate.Symbol,
+			candidate.SpotSellLinearBuyEdge,
+		)
 	}
 
 	fmt.Println("--------------------------------")
@@ -240,17 +277,18 @@ func runTop10(
 				continue
 			}
 
-			if printTop10Live(candidates, latest, now) {
-				lastPrint = now
-			}
+			if printTop10Live(mainCandidates, referenceCandidates, latest, now) {
+    lastPrint = now
+}
 		}
 	}
 }
 
 func printTop10Live(
-	candidates []bybit.BasisCandidate,
-	latest map[string]map[bybit.Category]top10MarketUpdate,
-	now time.Time,
+    mainCandidates []bybit.BasisCandidate,
+    referenceCandidates []bybit.BasisCandidate,
+    latest map[string]map[bybit.Category]top10MarketUpdate,
+    now time.Time,
 ) bool {
 	type liveBasis struct {
 		symbol            string
@@ -259,9 +297,10 @@ func printTop10Live(
 		linearBuySpotSell float64
 	}
 
-	results := make([]liveBasis, 0, len(candidates))
+	mainResults := make([]liveBasis, 0, len(mainCandidates))
+referenceResults := make([]liveBasis, 0, len(referenceCandidates))
 
-	for _, candidate := range candidates {
+for _, candidate := range mainCandidates {
 		markets := latest[candidate.Symbol]
 
 		spot, spotOK := markets[bybit.CategorySpot]

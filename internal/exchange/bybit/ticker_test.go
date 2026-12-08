@@ -193,3 +193,111 @@ func TestRankBasisCandidatesSkipsZeroPrice(t *testing.T) {
 		t.Fatalf("expected no candidates, got %d", len(candidates))
 	}
 }
+
+func TestRankSpotBuyLinearSellCandidates(t *testing.T) {
+	pairs := []InstrumentPair{
+		{Symbol: "BTCUSDT"},
+		{Symbol: "ETHUSDT"},
+		{Symbol: "SOLUSDT"},
+	}
+
+	spot := []Ticker{
+		{Symbol: "BTCUSDT", Bid1Price: "60000", Ask1Price: "60002"},
+		{Symbol: "ETHUSDT", Bid1Price: "3000", Ask1Price: "3002"},
+		{Symbol: "SOLUSDT", Bid1Price: "100", Ask1Price: "100.1"},
+	}
+
+	linear := []Ticker{
+		{Symbol: "BTCUSDT", Bid1Price: "60030", Ask1Price: "60032"},
+		{Symbol: "ETHUSDT", Bid1Price: "3030", Ask1Price: "3032"},
+		{Symbol: "SOLUSDT", Bid1Price: "100.2", Ask1Price: "100.3"},
+	}
+
+	candidates, err := RankSpotBuyLinearSellCandidates(
+		pairs, spot, linear, 10,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(candidates) != 3 {
+		t.Fatalf("expected 3 candidates, got %d", len(candidates))
+	}
+
+	if candidates[0].Symbol != "ETHUSDT" {
+		t.Errorf("expected ETHUSDT first, got %s", candidates[0].Symbol)
+	}
+
+	if candidates[0].SpotBuyLinearSellEdge <=
+		candidates[1].SpotBuyLinearSellEdge {
+		t.Error("main strategy candidates are not sorted")
+	}
+}
+
+func TestRankSpotSellLinearBuyCandidates(t *testing.T) {
+	pairs := []InstrumentPair{
+		{Symbol: "BTCUSDT"},
+		{Symbol: "ETHUSDT"},
+		{Symbol: "SOLUSDT"},
+	}
+
+	spot := []Ticker{
+		{Symbol: "BTCUSDT", Bid1Price: "60000", Ask1Price: "60002"},
+		{Symbol: "ETHUSDT", Bid1Price: "3000", Ask1Price: "3002"},
+		{Symbol: "SOLUSDT", Bid1Price: "100", Ask1Price: "100.1"},
+	}
+
+	linear := []Ticker{
+		{Symbol: "BTCUSDT", Bid1Price: "59900", Ask1Price: "59901"},
+		{Symbol: "ETHUSDT", Bid1Price: "2990", Ask1Price: "2991"},
+		{Symbol: "SOLUSDT", Bid1Price: "99", Ask1Price: "99.1"},
+	}
+
+	candidates, err := RankSpotSellLinearBuyCandidates(
+		pairs, spot, linear, 10,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(candidates) != 3 {
+		t.Fatalf("expected 3 candidates, got %d", len(candidates))
+	}
+
+	if candidates[0].Symbol != "SOLUSDT" {
+		t.Errorf("expected SOLUSDT first, got %s", candidates[0].Symbol)
+	}
+
+	if candidates[0].SpotSellLinearBuyEdge <=
+		candidates[1].SpotSellLinearBuyEdge {
+		t.Error("reverse strategy candidates are not sorted")
+	}
+}
+
+func TestRankCandidatesExcludesNonPositiveEdge(t *testing.T) {
+	pairs := []InstrumentPair{
+		{Symbol: "BTCUSDT"},
+		{Symbol: "ETHUSDT"},
+	}
+
+	spot := []Ticker{
+		{Symbol: "BTCUSDT", Bid1Price: "60000", Ask1Price: "60002"},
+		{Symbol: "ETHUSDT", Bid1Price: "3000", Ask1Price: "3002"},
+	}
+
+	linear := []Ticker{
+		{Symbol: "BTCUSDT", Bid1Price: "59900", Ask1Price: "59902"},
+		{Symbol: "ETHUSDT", Bid1Price: "2990", Ask1Price: "2992"},
+	}
+
+	candidates, err := RankSpotBuyLinearSellCandidates(
+		pairs, spot, linear, 10,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(candidates) != 0 {
+		t.Fatalf("expected no positive opportunities, got %d", len(candidates))
+	}
+}
