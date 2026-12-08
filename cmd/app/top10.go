@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"time"
 
@@ -20,6 +21,13 @@ type top10MarketUpdate struct {
 	orderbook  *bybit.OrderbookMessage
 	receivedAt time.Time
 	err        error
+}
+
+type liveBasis struct {
+	symbol            string
+	midBasis          float64
+	spotBuyLinearSell float64
+	linearBuySpotSell float64
 }
 
 func runTop10(
@@ -91,7 +99,7 @@ func runTop10(
 		return fmt.Errorf("get linear tickers: %w", err)
 	}
 
-	
+	// 전략 1: 현물 매수 + 선물 매도
 	mainCandidates, err := bybit.RankSpotBuyLinearSellCandidates(
 		validPairs,
 		spotTickers,
@@ -102,6 +110,8 @@ func runTop10(
 		return fmt.Errorf("rank main candidates: %w", err)
 	}
 
+	// 전략 2: 현물 매도 + 선물 매수
+	// 현물 공매도 가능 여부는 아직 검증되지 않은 참고 전략이다.
 	referenceCandidates, err := bybit.RankSpotSellLinearBuyCandidates(
 		validPairs,
 		spotTickers,
@@ -134,9 +144,11 @@ func runTop10(
 	addCandidates(mainCandidates)
 	addCandidates(referenceCandidates)
 
+	// 초기 REST 스냅샷 기준 후보 출력
 	fmt.Println("--------------------------------")
 	fmt.Println("INITIAL TOP10")
 	fmt.Println("--------------------------------")
+
 	fmt.Println("[MAIN] Spot Buy + Linear Sell")
 	fmt.Printf("%-5s %-15s %15s\n", "Rank", "Symbol", "Entry Edge")
 
@@ -164,6 +176,7 @@ func runTop10(
 
 	fmt.Println("--------------------------------")
 
+	// Spot과 Linear 웹소켓 연결
 	streams := make(map[bybit.Category]*bybit.Stream)
 
 	for _, category := range []bybit.Category{
@@ -205,11 +218,16 @@ func runTop10(
 
 	updates := make(chan top10MarketUpdate, 1000)
 
+	// 각 웹소켓의 호가 데이터를 수신한다.
 	for category, stream := range streams {
 		go func(category bybit.Category, stream *bybit.Stream) {
 			err := stream.RunOrderbook(
 				ctx,
 				func(book *bybit.OrderbookMessage) error {
+					if book == nil {
+						return nil
+					}
+
 					if _, exists := selected[book.Data.Symbol]; !exists {
 						return nil
 					}
@@ -241,7 +259,10 @@ func runTop10(
 		}(category, stream)
 	}
 
-	latest := make(map[string]map[bybit.Category]top10MarketUpdate)
+	latest := make(
+		map[string]map[bybit.Category]top10MarketUpdate,
+	)
+
 	lastPrint := time.Time{}
 
 	for {
@@ -260,6 +281,10 @@ func runTop10(
 				)
 			}
 
+			if update.orderbook == nil {
+				continue
+			}
+
 			symbol := update.orderbook.Data.Symbol
 
 			if latest[symbol] == nil {
@@ -272,119 +297,197 @@ func runTop10(
 
 			now := time.Now()
 
+			// 콘솔 출력은 최대 초당 한 번으로 제한한다.
 			if !lastPrint.IsZero() &&
 				now.Sub(lastPrint) < top10PrintPeriod {
 				continue
 			}
 
-			if printTop10Live(mainCandidates, referenceCandidates, latest, now) {
-    lastPrint = now
-}
+			if printTop10Live(
+				mainCandidates,
+				referenceCandidates,
+				latest,
+				now,
+			) {
+				lastPrint = now
+			}
 		}
 	}
 }
 
 func printTop10Live(
-    mainCandidates []bybit.BasisCandidate,
-    referenceCandidates []bybit.BasisCandidate,
-    latest map[string]map[bybit.Category]top10MarketUpdate,
-    now time.Time,
+	mainCandidates []bybit.BasisCandidate,
+	referenceCandidates []bybit.BasisCandidate,
+	latest map[string]map[bybit.Category]top10MarketUpdate,
+	now time.Time,
 ) bool {
-	type liveBasis struct {
-		symbol            string
-		midBasis          float64
-		spotBuyLinearSell float64
-		linearBuySpotSell float64
+	// 각 후보 종목의 최신 호가를 이용해 실시간 괴리율을 계산한다.
+	buildResults := func(
+		candidates []bybit.BasisCandidate,
+	) []liveBasis {
+		results := make([]liveBasis, 0, len(candidates))
+
+		for _, candidate := range candidates {
+			markets := latest[candidate.Symbol]
+
+			spot, spotOK := markets[bybit.CategorySpot]
+			linear, linearOK := markets[bybit.CategoryLinear]
+
+			if !spotOK || !linearOK {
+				continue
+			}
+
+			if spot.orderbook == nil || linear.orderbook == nil {
+				continue
+			}
+
+			// 오래된 호가 데이터는 제외한다.
+			if now.Sub(spot.receivedAt) > orderbookMaxAge ||
+				now.Sub(linear.receivedAt) > orderbookMaxAge {
+				continue
+			}
+
+			spotData := spot.orderbook.Data
+			linearData := linear.orderbook.Data
+
+			// 호가 배열이 비어 있으면 제외한다.
+			if len(spotData.Bids) == 0 ||
+				len(spotData.Asks) == 0 ||
+				len(linearData.Bids) == 0 ||
+				len(linearData.Asks) == 0 {
+				continue
+			}
+
+			spotBid, err := strconv.ParseFloat(
+				spotData.Bids[0][0],
+				64,
+			)
+			if err != nil || spotBid <= 0 {
+				continue
+			}
+
+			spotAsk, err := strconv.ParseFloat(
+				spotData.Asks[0][0],
+				64,
+			)
+			if err != nil || spotAsk <= 0 {
+				continue
+			}
+
+			linearBid, err := strconv.ParseFloat(
+				linearData.Bids[0][0],
+				64,
+			)
+			if err != nil || linearBid <= 0 {
+				continue
+			}
+
+			linearAsk, err := strconv.ParseFloat(
+				linearData.Asks[0][0],
+				64,
+			)
+			if err != nil || linearAsk <= 0 {
+				continue
+			}
+
+			// 비정상적인 호가는 제외한다.
+			if spotBid > spotAsk || linearBid > linearAsk {
+				continue
+			}
+
+			spotMid := (spotBid + spotAsk) / 2
+			linearMid := (linearBid + linearAsk) / 2
+
+			midBasis := (linearMid - spotMid) / spotMid * 100
+
+			// 현물 매수(Ask) + 선물 매도(Bid)
+			spotBuyLinearSell := (linearBid - spotAsk) / spotAsk * 100
+
+			// 현물 매도(Bid) + 선물 매수(Ask)
+			linearBuySpotSell := (spotBid - linearAsk) / linearAsk * 100
+
+			results = append(results, liveBasis{
+				symbol:            candidate.Symbol,
+				midBasis:          midBasis,
+				spotBuyLinearSell: spotBuyLinearSell,
+				linearBuySpotSell: linearBuySpotSell,
+			})
+		}
+
+		return results
 	}
 
-	mainResults := make([]liveBasis, 0, len(mainCandidates))
-referenceResults := make([]liveBasis, 0, len(referenceCandidates))
+	mainResults := buildResults(mainCandidates)
+	referenceResults := buildResults(referenceCandidates)
 
-for _, candidate := range mainCandidates {
-		markets := latest[candidate.Symbol]
-
-		spot, spotOK := markets[bybit.CategorySpot]
-		linear, linearOK := markets[bybit.CategoryLinear]
-
-		if !spotOK || !linearOK {
-			continue
-		}
-
-		if now.Sub(spot.receivedAt) > orderbookMaxAge ||
-			now.Sub(linear.receivedAt) > orderbookMaxAge {
-			continue
-		}
-
-		spotBid, err := strconv.ParseFloat(
-			spot.orderbook.Data.Bids[0][0],
-			64,
-		)
-		if err != nil || spotBid <= 0 {
-			continue
-		}
-
-		spotAsk, err := strconv.ParseFloat(
-			spot.orderbook.Data.Asks[0][0],
-			64,
-		)
-		if err != nil || spotAsk <= 0 {
-			continue
-		}
-
-		linearBid, err := strconv.ParseFloat(
-			linear.orderbook.Data.Bids[0][0],
-			64,
-		)
-		if err != nil || linearBid <= 0 {
-			continue
-		}
-
-		linearAsk, err := strconv.ParseFloat(
-			linear.orderbook.Data.Asks[0][0],
-			64,
-		)
-		if err != nil || linearAsk <= 0 {
-			continue
-		}
-
-		spotMid := (spotBid + spotAsk) / 2
-		linearMid := (linearBid + linearAsk) / 2
-
-		midBasis := (linearMid - spotMid) / spotMid * 100
-
-		results = append(results, liveBasis{
-			symbol:            candidate.Symbol,
-			midBasis:          midBasis,
-			spotBuyLinearSell: (linearBid - spotAsk) / spotAsk * 100,
-			linearBuySpotSell: (spotBid - linearAsk) / linearAsk * 100,
-		})
-	}
-
-	if len(results) == 0 {
+	if len(mainResults) == 0 && len(referenceResults) == 0 {
 		return false
 	}
+
+	// 최신 실시간 진입 괴리율 기준으로 다시 정렬한다.
+	sort.Slice(mainResults, func(i, j int) bool {
+		return mainResults[i].spotBuyLinearSell >
+			mainResults[j].spotBuyLinearSell
+	})
+
+	sort.Slice(referenceResults, func(i, j int) bool {
+		return referenceResults[i].linearBuySpotSell >
+			referenceResults[j].linearBuySpotSell
+	})
 
 	fmt.Println()
 	fmt.Println("==========================================================================")
 	fmt.Println("TOP10 LIVE BASIS")
 	fmt.Println("==========================================================================")
-	fmt.Printf(
-		"%-14s %12s %16s %16s\n",
-		"Symbol",
-		"Mid Basis",
-		"Spot Buy / Linear Sell",
-		"Linear Buy / Spot Sell",
-	)
-	fmt.Println("--------------------------------------------------------------------------")
 
-	for _, result := range results {
+	// 전략 1: 현물 매수 + 선물 매도
+	if len(mainResults) > 0 {
+		fmt.Println("[MAIN] Spot Buy + Linear Sell")
 		fmt.Printf(
-			"%-14s %11.5f%% %15.5f%% %15.5f%%\n",
-			result.symbol,
-			result.midBasis,
-			result.spotBuyLinearSell,
-			result.linearBuySpotSell,
+			"%-14s %12s %15s\n",
+			"Symbol",
+			"Mid Basis",
+			"Entry Edge",
 		)
+		fmt.Println("--------------------------------------------------------------------------")
+
+		for i, result := range mainResults {
+			fmt.Printf(
+				"%-14s %11.5f%% %14.5f%%\n",
+				result.symbol,
+				result.midBasis,
+				result.spotBuyLinearSell,
+			)
+
+			if i+1 >= top10Limit {
+				break
+			}
+		}
+	}
+
+	// 전략 2: 현물 매도 + 선물 매수
+	if len(referenceResults) > 0 {
+		fmt.Println("[REFERENCE] Spot Sell + Linear Buy")
+		fmt.Printf(
+			"%-14s %12s %15s\n",
+			"Symbol",
+			"Mid Basis",
+			"Entry Edge",
+		)
+		fmt.Println("--------------------------------------------------------------------------")
+
+		for i, result := range referenceResults {
+			fmt.Printf(
+				"%-14s %11.5f%% %14.5f%%\n",
+				result.symbol,
+				result.midBasis,
+				result.linearBuySpotSell,
+			)
+
+			if i+1 >= top10Limit {
+				break
+			}
+		}
 	}
 
 	fmt.Println("==========================================================================")
