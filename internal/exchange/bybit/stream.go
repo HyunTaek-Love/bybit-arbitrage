@@ -146,6 +146,8 @@ func connectOrderbookStream(
 		return nil, fmt.Errorf("subscription topics are required")
 	}
 
+	const maxSubscribeArgs = 10
+
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 5 * time.Second,
 	}
@@ -157,18 +159,32 @@ func connectOrderbookStream(
 
 	stream := &Stream{conn: conn}
 
-	request := subscribeRequest{
-		Op:   "subscribe",
-		Args: topics,
-	}
+	// Bybit WebSocket 구독 args 제한에 맞춰 10개씩 분할한다.
+	for start := 0; start < len(topics); start += maxSubscribeArgs {
+		end := start + maxSubscribeArgs
+		if end > len(topics) {
+			end = len(topics)
+		}
 
-	stream.writeMu.Lock()
-	err = conn.WriteJSON(request)
-	stream.writeMu.Unlock()
+		request := subscribeRequest{
+			Op:   "subscribe",
+			Args: topics[start:end],
+		}
 
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("subscribe orderbook: %w", err)
+		stream.writeMu.Lock()
+		err = conn.WriteJSON(request)
+		stream.writeMu.Unlock()
+
+		if err != nil {
+			_ = conn.Close()
+
+			return nil, fmt.Errorf(
+				"subscribe orderbook topics %d-%d: %w",
+				start+1,
+				end,
+				err,
+			)
+		}
 	}
 
 	return stream, nil
