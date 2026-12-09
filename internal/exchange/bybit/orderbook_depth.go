@@ -1,4 +1,4 @@
-<![CDATA[package bybit
+package bybit
 
 import (
 	"fmt"
@@ -70,9 +70,9 @@ func CalculateHedgedExecution(
 		)
 	}
 
-	grossEdge := (
-		linearExecution.QuoteAmount - spotExecution.QuoteAmount,
-	) / spotExecution.QuoteAmount * 100
+	grossEdge := (linearExecution.QuoteAmount -
+    spotExecution.QuoteAmount) /
+    spotExecution.QuoteAmount * 100
 
 	if !isFinite(grossEdge) {
 		return HedgedExecution{}, fmt.Errorf("invalid gross edge")
@@ -198,4 +198,3 @@ func executeBaseQuantity(
 		SlippagePct:  slippage,
 	}, nil
 }
-]]>
