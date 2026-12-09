@@ -102,11 +102,11 @@ func TestBuildOrderbookTopics(t *testing.T) {
 		t.Fatalf("buildOrderbookTopics failed: %v", err)
 	}
 
-	expected := []string{
-		"orderbook.1.BTCUSDT",
-		"orderbook.1.ETHUSDT",
-		"orderbook.1.SOLUSDT",
-	}
+expected := []string{
+    "orderbook.50.BTCUSDT",
+    "orderbook.50.ETHUSDT",
+    "orderbook.50.SOLUSDT",
+}
 
 	if len(topics) != len(expected) {
 		t.Fatalf(

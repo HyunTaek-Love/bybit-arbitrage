@@ -1,4 +1,4 @@
-package main
+<![CDATA[package main
 
 import (
 	"context"
@@ -25,11 +25,20 @@ type top10MarketUpdate struct {
 }
 
 type liveBasis struct {
-	symbol    string
+	symbol string
+
 	midBasis  float64
 	grossEdge float64
 	totalCost float64
 	netEdge   float64
+
+	spotAveragePrice   float64
+	linearAveragePrice float64
+
+	spotLevelsUsed   int
+	linearLevelsUsed int
+
+	baseQuantity float64
 }
 
 func runTop10(
@@ -46,24 +55,26 @@ func runTop10(
 		return fmt.Errorf("load trading cost rates: %w", err)
 	}
 
-	fmt.Println("Trading Cost Assumptions")
-	fmt.Printf("Spot Fee:       %.4f%% / fill\n", costRates.SpotFeeRatePct)
-	fmt.Printf("Linear Fee:     %.4f%% / fill\n", costRates.LinearFeeRatePct)
-	fmt.Printf("Spot Slippage:  %.4f%% / fill\n", costRates.SpotSlippagePct)
-	fmt.Printf("Linear Slippage:%.4f%% / fill\n", costRates.LinearSlippagePct)
+	targetNotional, err := loadOrderNotional()
+	if err != nil {
+		return fmt.Errorf("load order notional: %w", err)
+	}
 
-	spotInstruments, err := client.GetInstrumentList(
-		ctx,
-		bybit.CategorySpot,
-	)
+	fmt.Println("Execution Settings")
+	fmt.Printf("Target Notional: %.2f USDT\n", targetNotional)
+	fmt.Printf("Spot Fee: %.4f%% / fill\n", costRates.SpotFeeRatePct)
+	fmt.Printf("Linear Fee: %.4f%% / fill\n", costRates.LinearFeeRatePct)
+	fmt.Printf("Spot Exit Slippage: %.4f%%\n", costRates.SpotSlippagePct)
+	fmt.Printf("Linear Exit Slippage: %.4f%%\n", costRates.LinearSlippagePct)
+	fmt.Println("Orderbook Depth: 50 levels")
+	fmt.Println("--------------------------------")
+
+	spotInstruments, err := client.GetInstrumentList(ctx, bybit.CategorySpot)
 	if err != nil {
 		return fmt.Errorf("get spot instruments: %w", err)
 	}
 
-	linearInstruments, err := client.GetInstrumentList(
-		ctx,
-		bybit.CategoryLinear,
-	)
+	linearInstruments, err := client.GetInstrumentList(ctx, bybit.CategoryLinear)
 	if err != nil {
 		return fmt.Errorf("get linear instruments: %w", err)
 	}
@@ -76,11 +87,10 @@ func runTop10(
 	validPairs := make([]bybit.InstrumentPair, 0, len(pairs))
 
 	for _, pair := range pairs {
-		if err := pair.Spot.Validate(bybit.CategorySpot); err != nil {
+		if pair.Spot.Validate(bybit.CategorySpot) != nil {
 			continue
 		}
-
-		if err := pair.Linear.Validate(bybit.CategoryLinear); err != nil {
+		if pair.Linear.Validate(bybit.CategoryLinear) != nil {
 			continue
 		}
 
@@ -95,23 +105,16 @@ func runTop10(
 	fmt.Printf("Linear Instruments: %d\n", len(linearInstruments))
 	fmt.Printf("Common Valid Pairs: %d\n", len(validPairs))
 
-	spotTickers, err := client.GetTickers(
-		ctx,
-		bybit.CategorySpot,
-	)
+	spotTickers, err := client.GetTickers(ctx, bybit.CategorySpot)
 	if err != nil {
 		return fmt.Errorf("get spot tickers: %w", err)
 	}
 
-	linearTickers, err := client.GetTickers(
-		ctx,
-		bybit.CategoryLinear,
-	)
+	linearTickers, err := client.GetTickers(ctx, bybit.CategoryLinear)
 	if err != nil {
 		return fmt.Errorf("get linear tickers: %w", err)
 	}
 
-	// 주력 전략: 현물 매수 + 선물 매도
 	mainCandidates, err := bybit.RankSpotBuyLinearSellCandidates(
 		validPairs,
 		spotTickers,
@@ -126,7 +129,6 @@ func runTop10(
 		return fmt.Errorf("no positive spot buy / linear sell candidates")
 	}
 
-	// 주력 전략 후보만 웹소켓 구독 대상으로 사용한다.
 	symbols := make([]string, 0, len(mainCandidates))
 	selected := make(map[string]struct{}, len(mainCandidates))
 
@@ -142,12 +144,7 @@ func runTop10(
 	fmt.Println("--------------------------------")
 	fmt.Println("INITIAL MAIN TOP10")
 	fmt.Println("--------------------------------")
-	fmt.Printf(
-		"%-5s %-15s %14s\n",
-		"Rank",
-		"Symbol",
-		"Gross Edge",
-	)
+	fmt.Printf("%-5s %-15s %14s\n", "Rank", "Symbol", "Gross Edge")
 
 	for i, candidate := range mainCandidates {
 		fmt.Printf(
@@ -177,11 +174,7 @@ func runTop10(
 				_ = opened.Close()
 			}
 
-			return fmt.Errorf(
-				"connect %s websocket: %w",
-				category,
-				err,
-			)
+			return fmt.Errorf("connect %s websocket: %w", category, err)
 		}
 
 		streams[category] = stream
@@ -195,8 +188,7 @@ func runTop10(
 
 	fmt.Println("Spot WebSocket: CONNECTED")
 	fmt.Println("Linear WebSocket: CONNECTED")
-	fmt.Println("--------------------------------")
-	fmt.Println("Receiving MAIN TOP10 orderbooks...")
+	fmt.Println("Receiving 50-level orderbooks...")
 	fmt.Println("--------------------------------")
 
 	updates := make(chan top10MarketUpdate, 1000)
@@ -241,10 +233,7 @@ func runTop10(
 		}(category, stream)
 	}
 
-	latest := make(
-		map[string]map[bybit.Category]top10MarketUpdate,
-	)
-
+	latest := make(map[string]map[bybit.Category]top10MarketUpdate)
 	lastPrint := time.Time{}
 
 	for {
@@ -289,6 +278,7 @@ func runTop10(
 				latest,
 				now,
 				costRates,
+				targetNotional,
 			) {
 				lastPrint = now
 			}
@@ -301,6 +291,7 @@ func printTop10Live(
 	latest map[string]map[bybit.Category]top10MarketUpdate,
 	now time.Time,
 	costRates bybit.TradingCostRates,
+	targetNotional float64,
 ) bool {
 	results := make([]liveBasis, 0, len(mainCandidates))
 
@@ -333,34 +324,22 @@ func printTop10Live(
 			continue
 		}
 
-		spotBid, err := strconv.ParseFloat(
-			spotData.Bids[0][0],
-			64,
-		)
+		spotBid, err := strconv.ParseFloat(spotData.Bids[0][0], 64)
 		if err != nil || spotBid <= 0 {
 			continue
 		}
 
-		spotAsk, err := strconv.ParseFloat(
-			spotData.Asks[0][0],
-			64,
-		)
+		spotAsk, err := strconv.ParseFloat(spotData.Asks[0][0], 64)
 		if err != nil || spotAsk <= 0 {
 			continue
 		}
 
-		linearBid, err := strconv.ParseFloat(
-			linearData.Bids[0][0],
-			64,
-		)
+		linearBid, err := strconv.ParseFloat(linearData.Bids[0][0], 64)
 		if err != nil || linearBid <= 0 {
 			continue
 		}
 
-		linearAsk, err := strconv.ParseFloat(
-			linearData.Asks[0][0],
-			64,
-		)
+		linearAsk, err := strconv.ParseFloat(linearData.Asks[0][0], 64)
 		if err != nil || linearAsk <= 0 {
 			continue
 		}
@@ -371,14 +350,20 @@ func printTop10Live(
 
 		spotMid := (spotBid + spotAsk) / 2
 		linearMid := (linearBid + linearAsk) / 2
-
 		midBasis := (linearMid - spotMid) / spotMid * 100
 
-		// 현물 매수(Ask) + 선물 매도(Bid)
-		grossEdge := (linearBid - spotAsk) / spotAsk * 100
+		execution, err := bybit.CalculateHedgedExecution(
+			spotData.Asks,
+			linearData.Bids,
+			targetNotional,
+		)
+		if err != nil {
+			// 목표 수량을 양쪽 시장에서 모두 체결할 수 없는 종목은 제외.
+			continue
+		}
 
 		costEstimate, err := bybit.CalculateRoundTripCosts(
-			grossEdge,
+			execution.GrossEdgePct,
 			costRates,
 		)
 		if err != nil {
@@ -386,11 +371,20 @@ func printTop10Live(
 		}
 
 		results = append(results, liveBasis{
-			symbol:    candidate.Symbol,
+			symbol: candidate.Symbol,
+
 			midBasis:  midBasis,
-			grossEdge: grossEdge,
+			grossEdge: execution.GrossEdgePct,
 			totalCost: costEstimate.TotalCostPct,
 			netEdge:   costEstimate.EstimatedNetPct,
+
+			spotAveragePrice:   execution.SpotBuy.AveragePrice,
+			linearAveragePrice: execution.LinearSell.AveragePrice,
+
+			spotLevelsUsed:   execution.SpotBuy.LevelsUsed,
+			linearLevelsUsed: execution.LinearSell.LevelsUsed,
+
+			baseQuantity: execution.TargetBaseQuantity,
 		})
 	}
 
@@ -398,37 +392,45 @@ func printTop10Live(
 		return false
 	}
 
-	// 예상 순괴리율이 높은 순서로 정렬한다.
 	sort.Slice(results, func(i, j int) bool {
 		if results[i].netEdge == results[j].netEdge {
 			return results[i].grossEdge > results[j].grossEdge
 		}
-
 		return results[i].netEdge > results[j].netEdge
 	})
 
 	fmt.Println()
-	fmt.Println("==========================================================================")
-	fmt.Println("MAIN TOP10 LIVE BASIS")
-	fmt.Println("==========================================================================")
+	fmt.Println("==============================================================================================")
 	fmt.Printf(
-		"%-13s %11s %11s %11s %11s\n",
+		"MAIN TOP10 LIVE BASIS | Target: %.2f USDT\n",
+		targetNotional,
+	)
+	fmt.Println("==============================================================================================")
+	fmt.Printf(
+		"%-12s %10s %10s %10s %10s %11s %11s %7s\n",
 		"Symbol",
-		"Mid Basis",
+		"MidBasis",
 		"Gross",
 		"Cost",
 		"Net",
+		"Spot Avg",
+		"Linear Avg",
+		"Levels",
 	)
-	fmt.Println("--------------------------------------------------------------------------")
+	fmt.Println("----------------------------------------------------------------------------------------------")
 
 	for i, result := range results {
 		fmt.Printf(
-			"%-13s %10.5f%% %10.5f%% %10.5f%% %10.5f%%\n",
+			"%-12s %9.4f%% %9.4f%% %9.4f%% %9.4f%% %11.6f %11.6f %3d/%-3d\n",
 			result.symbol,
 			result.midBasis,
 			result.grossEdge,
 			result.totalCost,
 			result.netEdge,
+			result.spotAveragePrice,
+			result.linearAveragePrice,
+			result.spotLevelsUsed,
+			result.linearLevelsUsed,
 		)
 
 		if i+1 >= top10Limit {
@@ -436,13 +438,11 @@ func printTop10Live(
 		}
 	}
 
-	fmt.Println("==========================================================================")
+	fmt.Println("==============================================================================================")
 
 	return true
 }
 
-// 환경변수로 비용률을 변경할 수 있다.
-// 단위는 모두 퍼센트(%)이며, 개별 체결당 비용이다.
 func loadTop10CostRates() (bybit.TradingCostRates, error) {
 	rates := bybit.TradingCostRates{
 		SpotFeeRatePct:    0.10,
@@ -479,13 +479,32 @@ func loadTop10CostRates() (bybit.TradingCostRates, error) {
 		*item.dest = parsed
 	}
 
-	// 계산 함수에서 음수, NaN, Inf를 검증한다.
-	if _, err := bybit.CalculateRoundTripCosts(
-		0,
-		rates,
-	); err != nil {
+	if _, err := bybit.CalculateRoundTripCosts(0, rates); err != nil {
 		return bybit.TradingCostRates{}, err
 	}
 
 	return rates, nil
 }
+
+func loadOrderNotional() (float64, error) {
+	const defaultNotional = 1000.0
+
+	value, exists := os.LookupEnv("ORDER_NOTIONAL_USDT")
+	if !exists || value == "" {
+		return defaultNotional, nil
+	}
+
+	notional, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid ORDER_NOTIONAL_USDT: %w", err)
+	}
+
+	if notional <= 0 ||
+		notional != notional ||
+		notional > 1e12 {
+		return 0, fmt.Errorf("ORDER_NOTIONAL_USDT must be positive and finite")
+	}
+
+	return notional, nil
+}
+]]>

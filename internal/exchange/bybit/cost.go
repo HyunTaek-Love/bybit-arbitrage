@@ -1,15 +1,12 @@
-package bybit
+<![CDATA[package bybit
 
-import (
-	"fmt"
-)
+import "fmt"
 
 type TradingCostRates struct {
-	// 각 체결당 수수료율. 0.1은 0.1%를 의미한다.
 	SpotFeeRatePct   float64
 	LinearFeeRatePct float64
 
-	// 각 체결당 예상 슬리피지율.
+	// 청산 시 예상 슬리피지율. 각 시장의 청산 체결 1회 기준.
 	SpotSlippagePct   float64
 	LinearSlippagePct float64
 }
@@ -27,17 +24,6 @@ type EdgeCostEstimate struct {
 	EstimatedNetPct float64
 }
 
-// CalculateRoundTripCosts는 진입 및 청산을 모두 포함한
-// 예상 거래 비용과 순괴리율을 계산한다.
-//
-// GrossEntryEdgePct:
-//   - 진입 시 실행 가능한 총 괴리율(%)
-//
-// 각 비용 입력값:
-//   - 개별 체결당 비용률(%)
-//
-// Spot과 Linear 각각 진입 1회, 청산 1회를 가정한다.
-// 펀딩비와 차입 이자는 아직 포함하지 않는다.
 func CalculateRoundTripCosts(
 	grossEntryEdgePct float64,
 	rates TradingCostRates,
@@ -64,30 +50,28 @@ func CalculateRoundTripCosts(
 		}
 	}
 
-	// 각 시장에서 진입과 청산이 각각 한 번 발생한다.
+	// 수수료는 진입과 청산 각각 한 번.
 	spotFeeCost := rates.SpotFeeRatePct * 2
 	linearFeeCost := rates.LinearFeeRatePct * 2
 
-	spotSlippageCost := rates.SpotSlippagePct * 2
-	linearSlippageCost := rates.LinearSlippagePct * 2
+	// 진입 슬리피지는 호가 잔량 기반 평균 체결가에 이미 반영됐다.
+	// 여기서는 청산 시 예상 슬리피지만 반영한다.
+	spotSlippageCost := rates.SpotSlippagePct
+	linearSlippageCost := rates.LinearSlippagePct
 
 	totalCost := spotFeeCost +
 		linearFeeCost +
 		spotSlippageCost +
 		linearSlippageCost
 
-	netEdge := grossEntryEdgePct - totalCost
-
 	return EdgeCostEstimate{
 		GrossEntryEdgePct: grossEntryEdgePct,
-
-		SpotFeeCostPct:   spotFeeCost,
-		LinearFeeCostPct: linearFeeCost,
-
-		SpotSlippageCostPct:   spotSlippageCost,
+		SpotFeeCostPct:    spotFeeCost,
+		LinearFeeCostPct:  linearFeeCost,
+		SpotSlippageCostPct: spotSlippageCost,
 		LinearSlippageCostPct: linearSlippageCost,
-
-		TotalCostPct:    totalCost,
-		EstimatedNetPct: netEdge,
+		TotalCostPct:      totalCost,
+		EstimatedNetPct:   grossEntryEdgePct - totalCost,
 	}, nil
 }
+]]>

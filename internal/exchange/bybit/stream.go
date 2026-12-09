@@ -1,10 +1,13 @@
-package bybit
+<![CDATA[package bybit
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,12 +18,12 @@ import (
 const (
 	spotMainnetWebSocketURL   = "wss://stream.bybit.com/v5/public/spot"
 	linearMainnetWebSocketURL = "wss://stream.bybit.com/v5/public/linear"
-
 	spotTestnetWebSocketURL   = "wss://stream-testnet.bybit.com/v5/public/spot"
 	linearTestnetWebSocketURL = "wss://stream-testnet.bybit.com/v5/public/linear"
 
 	websocketPingInterval = 20 * time.Second
 	websocketReadInterval = 1 * time.Second
+	orderbookDepth        = 50
 )
 
 type Stream struct {
@@ -49,6 +52,11 @@ type OrderbookData struct {
 
 type PriceLevel [2]string
 
+type localOrderbook struct {
+	bids map[string]string
+	asks map[string]string
+}
+
 func websocketEndpoint(category Category, environment string) (string, error) {
 	switch environment {
 	case "mainnet":
@@ -58,7 +66,6 @@ func websocketEndpoint(category Category, environment string) (string, error) {
 		case CategoryLinear:
 			return linearMainnetWebSocketURL, nil
 		}
-
 	case "testnet":
 		switch category {
 		case CategorySpot:
@@ -66,7 +73,6 @@ func websocketEndpoint(category Category, environment string) (string, error) {
 		case CategoryLinear:
 			return linearTestnetWebSocketURL, nil
 		}
-
 	default:
 		return "", fmt.Errorf("unsupported environment: %s", environment)
 	}
@@ -88,7 +94,6 @@ func (c *Client) ConnectOrderbookStream(
 	)
 }
 
-// 여러 종목의 Level 1 호가를 하나의 WebSocket 연결로 구독한다.
 func (c *Client) ConnectOrderbookStreamMulti(
 	ctx context.Context,
 	category Category,
@@ -124,14 +129,14 @@ func buildOrderbookTopics(symbols []string) ([]string, error) {
 		}
 
 		if _, exists := seen[symbol]; exists {
-			return nil, fmt.Errorf(
-				"duplicate symbol: %s",
-				symbol,
-			)
+			return nil, fmt.Errorf("duplicate symbol: %s", symbol)
 		}
 
 		seen[symbol] = struct{}{}
-		topics = append(topics, "orderbook.1."+symbol)
+		topics = append(
+			topics,
+			fmt.Sprintf("orderbook.%d.%s", orderbookDepth, symbol),
+		)
 	}
 
 	return topics, nil
@@ -159,7 +164,6 @@ func connectOrderbookStream(
 
 	stream := &Stream{conn: conn}
 
-	// Bybit WebSocket 구독 args 제한에 맞춰 10개씩 분할한다.
 	for start := 0; start < len(topics); start += maxSubscribeArgs {
 		end := start + maxSubscribeArgs
 		if end > len(topics) {
@@ -177,7 +181,6 @@ func connectOrderbookStream(
 
 		if err != nil {
 			_ = conn.Close()
-
 			return nil, fmt.Errorf(
 				"subscribe orderbook topics %d-%d: %w",
 				start+1,
@@ -190,6 +193,7 @@ func connectOrderbookStream(
 	return stream, nil
 }
 
+// RunOrderbook은 snapshot과 delta를 병합해 항상 완성된 호가장을 전달한다.
 func (s *Stream) RunOrderbook(
 	ctx context.Context,
 	handler func(*OrderbookMessage) error,
@@ -200,6 +204,8 @@ func (s *Stream) RunOrderbook(
 	defer close(stopPing)
 
 	go s.runPing(stopPing, pingErrors)
+
+	books := make(map[string]*localOrderbook)
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -242,13 +248,9 @@ func (s *Stream) RunOrderbook(
 			return fmt.Errorf("decode websocket response: %w", err)
 		}
 
-		// 구독 확인 및 Ping 응답 등 제어 메시지 처리
 		if response.Op != "" {
 			if response.Op == "subscribe" && !response.Success {
-				return fmt.Errorf(
-					"subscription failed: %s",
-					response.RetMsg,
-				)
+				return fmt.Errorf("subscription failed: %s", response.RetMsg)
 			}
 			continue
 		}
@@ -257,21 +259,189 @@ func (s *Stream) RunOrderbook(
 			continue
 		}
 
-		var orderbook OrderbookMessage
-
-		if err := json.Unmarshal(message, &orderbook); err != nil {
+		var update OrderbookMessage
+		if err := json.Unmarshal(message, &update); err != nil {
 			return fmt.Errorf("decode orderbook: %w", err)
 		}
 
-		if err := validateOrderbookSnapshot(&orderbook); err != nil {
+		merged, ready, err := mergeOrderbookUpdate(books, &update)
+		if err != nil {
 			return err
 		}
 
+		if !ready {
+			continue
+		}
+
 		if handler != nil {
-			if err := handler(&orderbook); err != nil {
+			if err := handler(merged); err != nil {
 				return fmt.Errorf("orderbook handler: %w", err)
 			}
 		}
+	}
+}
+
+func mergeOrderbookUpdate(
+	books map[string]*localOrderbook,
+	update *OrderbookMessage,
+) (*OrderbookMessage, bool, error) {
+	if update == nil {
+		return nil, false, fmt.Errorf("orderbook update is nil")
+	}
+
+	symbol := update.Data.Symbol
+	if symbol == "" {
+		return nil, false, fmt.Errorf("empty orderbook symbol")
+	}
+
+	if update.Type != "snapshot" && update.Type != "delta" {
+		return nil, false, fmt.Errorf(
+			"unexpected orderbook message type: %s",
+			update.Type,
+		)
+	}
+
+	if update.Type == "snapshot" {
+		book := &localOrderbook{
+			bids: make(map[string]string),
+			asks: make(map[string]string),
+		}
+
+		if err := applyPriceLevels(book.bids, update.Data.Bids); err != nil {
+			return nil, false, fmt.Errorf("snapshot bids: %w", err)
+		}
+		if err := applyPriceLevels(book.asks, update.Data.Asks); err != nil {
+			return nil, false, fmt.Errorf("snapshot asks: %w", err)
+		}
+
+		books[symbol] = book
+	} else {
+		book, exists := books[symbol]
+		if !exists {
+			// 최초 snapshot을 받기 전의 delta는 사용할 수 없다.
+			return nil, false, nil
+		}
+
+		if update.Data.UpdateID == 1 {
+			// 서비스 재시작 등의 재초기화 신호.
+			delete(books, symbol)
+			return nil, false, nil
+		}
+
+		if err := applyPriceLevels(book.bids, update.Data.Bids); err != nil {
+			return nil, false, fmt.Errorf("delta bids: %w", err)
+		}
+		if err := applyPriceLevels(book.asks, update.Data.Asks); err != nil {
+			return nil, false, fmt.Errorf("delta asks: %w", err)
+		}
+	}
+
+	book := books[symbol]
+	bids, err := sortedPriceLevels(book.bids, true)
+	if err != nil {
+		return nil, false, err
+	}
+	asks, err := sortedPriceLevels(book.asks, false)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if len(bids) == 0 || len(asks) == 0 {
+		return nil, false, fmt.Errorf("empty merged orderbook: %s", symbol)
+	}
+
+	// 로컬 호가장도 상위 50단계까지만 유지한다.
+	trimPriceLevels(book.bids, bids)
+	trimPriceLevels(book.asks, asks)
+
+	if len(bids) > orderbookDepth {
+		bids = bids[:orderbookDepth]
+	}
+	if len(asks) > orderbookDepth {
+		asks = asks[:orderbookDepth]
+	}
+
+	return &OrderbookMessage{
+		Topic: update.Topic,
+		Type:  "snapshot",
+		Ts:    update.Ts,
+		Data: OrderbookData{
+			Symbol:   symbol,
+			Bids:     bids,
+			Asks:     asks,
+			UpdateID: update.Data.UpdateID,
+		},
+	}, true, nil
+}
+
+func applyPriceLevels(
+	book map[string]string,
+	updates []PriceLevel,
+) error {
+	for _, level := range updates {
+		price := strings.TrimSpace(level[0])
+		size := strings.TrimSpace(level[1])
+
+		priceValue, err := strconv.ParseFloat(price, 64)
+		if err != nil || !isPositiveFinite(priceValue) {
+			return fmt.Errorf("invalid price: %s", price)
+		}
+
+		sizeValue, err := strconv.ParseFloat(size, 64)
+		if err != nil || !isFinite(sizeValue) || sizeValue < 0 {
+			return fmt.Errorf("invalid size: %s", size)
+		}
+
+		if sizeValue == 0 {
+			delete(book, price)
+			continue
+		}
+
+		book[price] = size
+	}
+
+	return nil
+}
+
+func sortedPriceLevels(
+	book map[string]string,
+	descending bool,
+) ([]PriceLevel, error) {
+	levels := make([]PriceLevel, 0, len(book))
+
+	for price, size := range book {
+		priceValue, err := strconv.ParseFloat(price, 64)
+		if err != nil || !isPositiveFinite(priceValue) {
+			return nil, fmt.Errorf("invalid stored price: %s", price)
+		}
+
+		sizeValue, err := strconv.ParseFloat(size, 64)
+		if err != nil || !isPositiveFinite(sizeValue) {
+			return nil, fmt.Errorf("invalid stored size: %s", size)
+		}
+
+		levels = append(levels, PriceLevel{price, size})
+	}
+
+	sort.Slice(levels, func(i, j int) bool {
+		left, _ := strconv.ParseFloat(levels[i][0], 64)
+		right, _ := strconv.ParseFloat(levels[j][0], 64)
+
+		if descending {
+			return left > right
+		}
+		return left < right
+	})
+
+	return levels, nil
+}
+
+func trimPriceLevels(
+	book map[string]string,
+	sorted []PriceLevel,
+) {
+	for i := orderbookDepth; i < len(sorted); i++ {
+		delete(book, sorted[i][0])
 	}
 }
 
@@ -289,15 +459,8 @@ func (s *Stream) runPing(
 
 		case <-ticker.C:
 			s.writeMu.Lock()
-
-			_ = s.conn.SetWriteDeadline(
-				time.Now().Add(5 * time.Second),
-			)
-
-			err := s.conn.WriteJSON(map[string]string{
-				"op": "ping",
-			})
-
+			_ = s.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			err := s.conn.WriteJSON(map[string]string{"op": "ping"})
 			s.writeMu.Unlock()
 
 			if err != nil {
@@ -315,6 +478,7 @@ func (s *Stream) Close() error {
 	return s.conn.Close()
 }
 
+// 기존 snapshot 검증 테스트와 호환성을 유지한다.
 func validateOrderbookSnapshot(orderbook *OrderbookMessage) error {
 	if orderbook == nil {
 		return fmt.Errorf("orderbook is nil")
@@ -332,11 +496,11 @@ func validateOrderbookSnapshot(orderbook *OrderbookMessage) error {
 	}
 
 	if len(orderbook.Data.Bids) == 0 || len(orderbook.Data.Asks) == 0 {
-		return fmt.Errorf(
-			"empty orderbook: %s",
-			orderbook.Data.Symbol,
-		)
+		return fmt.Errorf("empty orderbook: %s", orderbook.Data.Symbol)
 	}
 
 	return nil
 }
+
+var _ = math.MaxFloat64
+]]>
