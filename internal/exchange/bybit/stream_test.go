@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,11 +103,11 @@ func TestBuildOrderbookTopics(t *testing.T) {
 		t.Fatalf("buildOrderbookTopics failed: %v", err)
 	}
 
-expected := []string{
-    "orderbook.50.BTCUSDT",
-    "orderbook.50.ETHUSDT",
-    "orderbook.50.SOLUSDT",
-}
+	expected := []string{
+		"orderbook.50.BTCUSDT",
+		"orderbook.50.ETHUSDT",
+		"orderbook.50.SOLUSDT",
+	}
 
 	if len(topics) != len(expected) {
 		t.Fatalf(
@@ -256,7 +256,6 @@ func TestSubscribeRequestJSON(t *testing.T) {
 	}
 }
 
-
 func TestMergeOrderbookRetainsLevelsBeyondPublishedDepth(t *testing.T) {
 	books := make(map[string]*localOrderbook)
 
@@ -307,9 +306,9 @@ func TestMergeOrderbookRetainsLevelsBeyondPublishedDepth(t *testing.T) {
 		Type:  "delta",
 		Ts:    2,
 		Data: OrderbookData{
-			Symbol: "TESTUSDT",
-			Bids:   []PriceLevel{{"100", "0"}},
-			Asks:   []PriceLevel{{"102", "0"}},
+			Symbol:   "TESTUSDT",
+			Bids:     []PriceLevel{{"100", "0"}},
+			Asks:     []PriceLevel{{"102", "0"}},
 			UpdateID: 2,
 		},
 	}
