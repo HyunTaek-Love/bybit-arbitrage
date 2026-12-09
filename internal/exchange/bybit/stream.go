@@ -349,10 +349,6 @@ func mergeOrderbookUpdate(
 		return nil, false, fmt.Errorf("empty merged orderbook: %s", symbol)
 	}
 
-	// 로컬 호가장도 상위 50단계까지만 유지한다.
-	trimPriceLevels(book.bids, bids)
-	trimPriceLevels(book.asks, asks)
-
 	if len(bids) > orderbookDepth {
 		bids = bids[:orderbookDepth]
 	}
@@ -433,15 +429,6 @@ func sortedPriceLevels(
 	})
 
 	return levels, nil
-}
-
-func trimPriceLevels(
-	book map[string]string,
-	sorted []PriceLevel,
-) {
-	for i := orderbookDepth; i < len(sorted); i++ {
-		delete(book, sorted[i][0])
-	}
 }
 
 func (s *Stream) runPing(
