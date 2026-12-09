@@ -1,4 +1,4 @@
-<![CDATA[package bybit
+package bybit
 
 import (
 	"math"
@@ -90,4 +90,3 @@ func TestCalculateRoundTripCostsZeroCost(t *testing.T) {
 		t.Errorf("expected 0.25 net edge, got %f", result.EstimatedNetPct)
 	}
 }
-]]>

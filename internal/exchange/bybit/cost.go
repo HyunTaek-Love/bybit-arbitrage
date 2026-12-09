@@ -1,4 +1,4 @@
-<![CDATA[package bybit
+package bybit
 
 import "fmt"
 
@@ -74,4 +74,3 @@ func CalculateRoundTripCosts(
 		EstimatedNetPct:   grossEntryEdgePct - totalCost,
 	}, nil
 }
-]]>

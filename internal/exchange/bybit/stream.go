@@ -1,10 +1,9 @@
-<![CDATA[package bybit
+package bybit
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -501,6 +500,3 @@ func validateOrderbookSnapshot(orderbook *OrderbookMessage) error {
 
 	return nil
 }
-
-var _ = math.MaxFloat64
-]]>

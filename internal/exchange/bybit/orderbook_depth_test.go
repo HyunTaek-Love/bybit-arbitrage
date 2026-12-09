@@ -1,4 +1,4 @@
-<![CDATA[package bybit
+package bybit
 
 import (
 	"math"
@@ -89,4 +89,3 @@ func TestCalculateHedgedExecutionRejectsInvalidNotional(t *testing.T) {
 		t.Fatal("expected invalid notional error")
 	}
 }
-]]>

@@ -1,4 +1,4 @@
-<![CDATA[package main
+package main
 
 import (
 	"context"
@@ -507,4 +507,3 @@ func loadOrderNotional() (float64, error) {
 
 	return notional, nil
 }
-]]>
